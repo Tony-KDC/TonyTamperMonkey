@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         DAT One - Gmail Email Load Helper SAFE
 // @namespace    http://tampermonkey.net/
-// @version      5.7
-// @description  DAT Email Load button + safer Gmail helper. v5.7: the insert check no longer hardcodes the body's wording — the presence marker is derived from the actual pending body (its Route line), and each attempt uses one insert method only. v5.6: claim-once hand-over, textContent verification, bounded attempts. v5.5: stable storage key with legacy-key fallback, broader editor detection. v5.4: removed the floating Gmail helper badge. v5.3: the email body no longer includes the Miles line.
+// @version      5.8
+// @description  DAT Email Load button + safer Gmail helper. v5.8: the Email Load button is now a dropdown — pick the email wording (Standard / Details Please / Rate + Details / We Have a Truck / Quick Check) and Gmail opens with that version. v5.7: the insert check no longer hardcodes the body's wording — the presence marker is derived from the actual pending body (its Route line), and each attempt uses one insert method only. v5.6: claim-once hand-over, textContent verification, bounded attempts. v5.5: stable storage key with legacy-key fallback, broader editor detection. v5.4: removed the floating Gmail helper badge. v5.3: the email body no longer includes the Miles line.
 // @match        https://one.dat.com/*
 // @match        https://mail.google.com/*
 // @grant        GM_setValue
@@ -84,7 +84,43 @@
     };
   }
 
-  function buildEmail(info) {
+  // v5.8: the Email Load button is a dropdown of wordings. Every
+  // template shares the same body shape (greeting, question, Route /
+  // Pickup Date / Reference lines, sign-off) — only the question line
+  // changes. The Gmail side does not care which template was picked:
+  // the hand-over marker is derived from the body itself (v5.7), so
+  // any wording inserts and verifies the same way.
+  const EMAIL_TEMPLATES = [
+    {
+      id: 'standard',
+      label: 'Standard',
+      question: 'Is this load still available?'
+    },
+    {
+      id: 'details',
+      label: 'Details Please',
+      question: 'Details Please?'
+    },
+    {
+      id: 'rate',
+      label: 'Rate + Details',
+      question: 'Is this load still available? If so, please send the full details and your best rate.'
+    },
+    {
+      id: 'truck',
+      label: 'We Have a Truck',
+      question: 'Is this load still available? We have a truck in the area and can cover it — please send the details.'
+    },
+    {
+      id: 'quick',
+      label: 'Quick Check',
+      question: 'Still available?'
+    }
+  ];
+
+  let lastTemplateId = 'standard';
+
+  function buildEmail(info, template) {
     const route =
       `${info.pickup || 'Pickup'} to ${info.drop || 'Drop'}`;
 
@@ -94,7 +130,7 @@
     const lines = [
       'Hello,',
       '',
-      'Is this load still available?',
+      template.question,
       '',
       `Route: ${route}`
     ];
@@ -115,9 +151,11 @@
     };
   }
 
-  async function openGmail(toEmail, root, btn) {
+  async function openGmail(toEmail, root, template, btn) {
     const info = getLoadInfo(root);
-    const email = buildEmail(info);
+    const email = buildEmail(info, template);
+
+    lastTemplateId = template.id;
 
     const pending = {
       body: email.body,
@@ -141,19 +179,36 @@
 
     window.open(gmailUrl, 'DAT_GMAIL_COMPOSE');
 
-    btn.textContent = 'Opening Gmail';
+    if (btn) {
+      const original = btn.textContent;
 
-    setTimeout(() => {
-      btn.textContent = 'Email Load';
-    }, 1500);
+      btn.textContent = 'Opening Gmail';
+
+      setTimeout(() => {
+        btn.textContent = original;
+      }, 1500);
+    }
+  }
+
+  // v5.8 dropdown: one menu open at a time, page-wide.
+  let openMenu = null;
+
+  function closeMenu() {
+    if (openMenu) {
+      openMenu.remove();
+      openMenu = null;
+    }
   }
 
   function makeButton(email, root) {
+    const wrap = document.createElement('span');
+    wrap.style.cssText = 'position:relative;display:inline-block;';
+
     const btn = document.createElement('button');
 
     btn.type = 'button';
     btn.className = BTN_CLASS;
-    btn.textContent = 'Email Load';
+    btn.textContent = 'Email Load ▾';
 
     btn.style.cssText = `
       margin-left:8px;
@@ -172,10 +227,93 @@
       e.preventDefault();
       e.stopPropagation();
 
-      openGmail(email, root, btn);
+      if (openMenu && openMenu.dataset.forEmail === email) {
+        closeMenu();
+        return;
+      }
+
+      closeMenu();
+
+      const menu = document.createElement('div');
+      menu.className = 'tm-email-load-menu';
+      menu.dataset.forEmail = email;
+
+      // position:fixed placed from the button's rect, so no parent
+      // container's overflow can clip the menu.
+      const rect = btn.getBoundingClientRect();
+
+      menu.style.cssText = `
+        position:fixed;
+        top:${rect.bottom + 4}px;
+        left:${rect.left}px;
+        z-index:2147483647;
+        min-width:250px;
+        background:#fff;
+        border:1px solid #c6c6c6;
+        border-radius:8px;
+        box-shadow:0 6px 24px rgba(0,0,0,0.25);
+        padding:4px;
+        font-family:Arial,sans-serif;
+      `;
+
+      for (const template of EMAIL_TEMPLATES) {
+        const item = document.createElement('button');
+
+        item.type = 'button';
+        item.className = 'tm-email-load-menu-item';
+        item.dataset.templateId = template.id;
+
+        item.style.cssText = `
+          display:block;
+          width:100%;
+          text-align:left;
+          background:transparent;
+          border:none;
+          border-radius:6px;
+          padding:7px 9px;
+          cursor:pointer;
+        `;
+
+        const label = document.createElement('div');
+        label.textContent =
+          (template.id === lastTemplateId ? '✓ ' : '') + template.label;
+        label.style.cssText =
+          'font-size:12px;font-weight:800;color:#202124;';
+
+        const preview = document.createElement('div');
+        preview.textContent = template.question;
+        preview.style.cssText =
+          'font-size:11px;color:#5f6368;margin-top:2px;white-space:normal;';
+
+        item.appendChild(label);
+        item.appendChild(preview);
+
+        item.addEventListener('mouseenter', () => {
+          item.style.background = '#e6f4ea';
+        });
+
+        item.addEventListener('mouseleave', () => {
+          item.style.background = 'transparent';
+        });
+
+        item.addEventListener('click', ev => {
+          ev.preventDefault();
+          ev.stopPropagation();
+
+          closeMenu();
+          openGmail(email, root, template, btn);
+        });
+
+        menu.appendChild(item);
+      }
+
+      document.body.appendChild(menu);
+      openMenu = menu;
     });
 
-    return btn;
+    wrap.appendChild(btn);
+
+    return wrap;
   }
 
   function scanDAT() {
@@ -205,6 +343,21 @@
   }
 
   function startDAT() {
+    // Dropdown housekeeping: a click anywhere outside the menu (or
+    // Escape) closes it. Clicks on the button/menu stop propagation,
+    // so they never reach this.
+    document.addEventListener('click', e => {
+      if (openMenu && !openMenu.contains(e.target)) {
+        closeMenu();
+      }
+    });
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        closeMenu();
+      }
+    });
+
     scanDAT();
 
     let timer = null;
